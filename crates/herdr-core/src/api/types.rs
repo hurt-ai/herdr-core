@@ -161,6 +161,19 @@ pub struct StatusResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    /// The cores that dialed in, as this core remembers them (kept across restarts).
+    pub peers: Vec<PeerInfo>,
+}
+
+/// A core that dialed in to this one.
+#[derive(Serialize, JsonSchema)]
+pub struct PeerInfo {
+    /// Its core id.
+    pub id: String,
+    /// What it calls itself: its terminals are `name/t3` here.
+    pub name: String,
+    /// What it calls this core: terminals here are `calls_me/t7` there.
+    pub calls_me: String,
 }
 
 #[derive(Deserialize, JsonSchema)]

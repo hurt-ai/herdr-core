@@ -857,3 +857,23 @@ fn a_machine_that_drops_off_is_shown_not_waited_on_and_comes_back() {
     wait_until("rohan back", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
     assert_eq!(addresses(&s.json(&["ls"])), ["rohan/t1"]);
 }
+
+#[test]
+fn status_names_the_cores_that_dialed_in_and_what_each_calls_this_one() {
+    let (rohan, mut s) = (Session::new(), Session::new());
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.json(&["machine", "add", "can@rohan", "--name", "vps"]);
+    // `s` lists its machines: its core dials `rohan`, and `rohan` hears what `s` calls it.
+    s.json(&["ls"]);
+    let status = rohan.json(&["server", "status"]);
+    let peers = status["peers"].as_array().unwrap_or_else(|| panic!("no peers in the status: {status}"));
+    assert_eq!(peers.len(), 1, "{status}");
+    assert_eq!(peers[0]["calls_me"], "vps", "{status}");
+    assert_eq!(peers[0]["id"], s.json(&["server", "status"])["core"]["id"], "{status}");
+}
+
+#[test]
+fn a_core_nobody_dialed_in_has_no_peers_in_its_status() {
+    let rohan = Session::new();
+    assert_eq!(rohan.json(&["server", "status"])["peers"], serde_json::json!([]));
+}
