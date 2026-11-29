@@ -687,6 +687,29 @@
         ],
         "type": "object"
       },
+      "PeerInfo": {
+        "description": "A core that dialed in to this one.",
+        "properties": {
+          "calls_me": {
+            "description": "What it calls this core: terminals here are `calls_me/t7` there.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Its core id.",
+            "type": "string"
+          },
+          "name": {
+            "description": "What it calls itself: its terminals are `name/t3` here.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "calls_me"
+        ],
+        "type": "object"
+      },
       "PutBeginResult": {
         "properties": {
           "transfer": {
@@ -1151,6 +1174,13 @@
               "null"
             ]
           },
+          "peers": {
+            "description": "The cores that dialed in, as this core remembers them (kept across restarts).",
+            "items": {
+              "$ref": "#/components/schemas/PeerInfo"
+            },
+            "type": "array"
+          },
           "pid": {
             "format": "uint32",
             "minimum": 0,
@@ -1172,7 +1202,8 @@
           "uptime_ms",
           "holders",
           "live",
-          "finished"
+          "finished",
+          "peers"
         ],
         "type": "object"
       },
