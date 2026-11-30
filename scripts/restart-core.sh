@@ -6,7 +6,8 @@
 set -eu
 exe="$1"
 shift
-exec env -i \
+status=0
+env -i \
   ${PATH:+"PATH=$PATH"} \
   ${HOME:+"HOME=$HOME"} \
   ${USER:+"USER=$USER"} \
@@ -30,4 +31,14 @@ exec env -i \
   ${XDG_RUNTIME_DIR:+"XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"} \
   ${HC_SESSION:+"HC_SESSION=$HC_SESSION"} \
   ${HC_SOCKET:+"HC_SOCKET=$HC_SOCKET"} \
-  "$exe" server restart "$@"
+  "$exe" server restart "$@" || status=$?
+# A restart that went through may be followed by a program of the person's: `<config>/herdr-core/after-restart`, when
+# it is executable, runs with this shell's environment (a check that the new core's terminals reach what they need,
+# a notice). Its failure is told and never becomes the restart's.
+hook="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/after-restart"
+if [ "$status" -eq 0 ] && [ -x "$hook" ]; then
+  hook_status=0
+  "$hook" || hook_status=$?
+  [ "$hook_status" -eq 0 ] || echo "restart-core: after-restart exited $hook_status" >&2
+fi
+exit "$status"
