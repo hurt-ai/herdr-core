@@ -354,6 +354,17 @@ pub struct ListResult {
     pub machines: Vec<crate::remote::MachineView>,
 }
 
+/// What `terminal.get` answers: a terminal's public facts plus when its human
+/// last typed, which lives in the input gate rather than in the record.
+#[derive(Serialize, JsonSchema)]
+pub struct GetResult {
+    #[serde(flatten)]
+    pub terminal: Public,
+    /// When a person last typed into this terminal, ms since the epoch; null if
+    /// none since the core started it or adopted it with a saved gate.
+    pub last_human_ms: Option<u64>,
+}
+
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct LabelParams {
     /// The terminal: `t7`, a name, or `machine/t7`.

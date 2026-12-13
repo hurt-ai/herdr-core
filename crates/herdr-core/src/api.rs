@@ -88,8 +88,8 @@ methods! { Ctx<'_>;
     "terminal.list" => terminal_list, ListParams => ListResult,
         "Live terminals (all with `all`), optionally filtered by labels.",
         errors [];
-    "terminal.get" => terminal_get, TerminalParams => Public,
-        "One terminal's facts, live or finished.",
+    "terminal.get" => terminal_get, TerminalParams => GetResult,
+        "One terminal's facts, live or finished, plus when its human last typed into it.",
         errors ["not_found", "machine_unknown"];
     "terminal.kill" => terminal_kill, TerminalParams => Public,
         "End the program: hangup, then terminate, then kill. Returns the observed result.",
@@ -186,7 +186,11 @@ fn resolve(core: &Core, address: &str) -> Result<u32, RpcError> {
 }
 
 fn record(core: &Core, id: u32) -> Result<Terminal, RpcError> {
-    core.lock().reg.terminals.get(&id).cloned().ok_or_else(|| {
+    record_at(&core.lock(), id)
+}
+
+fn record_at(st: &crate::runtime::State, id: u32) -> Result<Terminal, RpcError> {
+    st.reg.terminals.get(&id).cloned().ok_or_else(|| {
         RpcError::new("not_found", format!("{} was removed", crate::terminals::address(id)), "see `hc ls --all`")
     })
 }
@@ -322,12 +326,15 @@ async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcEr
     Ok(ListResult { terminals, hidden_finished, machines })
 }
 
-async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
+async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<GetResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
     core.saw(p.caller.as_deref(), id);
-    let result = record(core, id).map(Public);
+    let (terminal, last_human_ms) = {
+        let st = core.lock();
+        (record_at(&st, id)?, st.gates.get(&id).and_then(|g| g.human_last_typed_ms()))
+    };
     core.flush_observed().await?;
-    result
+    Ok(GetResult { terminal: Public(terminal), last_human_ms })
 }
 
 async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {

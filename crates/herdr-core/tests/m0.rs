@@ -136,13 +136,14 @@ fn the_schema_is_openrpc_and_the_committed_file_matches_the_code() {
     let text = full.to_string();
     let defs = full["components"]["schemas"].as_object().unwrap();
     assert!(defs.contains_key("Terminal"));
-    // Every reference resolves, and the terminal record appears once.
+    // Every reference resolves; the terminal record keeps one definition, while
+    // answers that flatten it carry its fields a second time by construction.
     assert!(!text.contains("#/$defs/"));
     for r in text.split("\"$ref\":\"#/components/schemas/").skip(1) {
         let name = &r[..r.find('"').unwrap()];
         assert!(defs.contains_key(name), "dangling $ref {name}");
     }
-    assert_eq!(text.matches("\"first_message\"").count(), 2, "RunResult and retained Terminal failure");
+    assert_eq!(text.matches("\"first_message\"").count(), 3, "RunResult, the Terminal definition, and GetResult flattening it");
     let run = full["methods"].as_array().unwrap().iter().find(|m| m["name"] == "terminal.run").unwrap();
     let argv = run["params"].as_array().unwrap().iter().find(|p| p["name"] == "argv").unwrap();
     assert_eq!(argv["required"], false, "none: that machine's own shell: {argv}");

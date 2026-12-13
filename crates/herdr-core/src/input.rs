@@ -38,6 +38,9 @@ struct ReplyStart {
 #[derive(Default)]
 pub struct Gate {
     last_human: Option<Instant>,
+    /// The same moment in ms since the epoch: answers report it without
+    /// converting monotonic time, and a handover restores exactly what was saved.
+    last_human_ms: Option<u64>,
     /// An agent's input is going in right now: viewer input waits.
     busy: bool,
     held: Vec<u8>,
@@ -88,6 +91,7 @@ impl Gate {
         let elapsed = Duration::from_millis(crate::runtime::now_ms().saturating_sub(saved.last_human_ms));
         Self {
             last_human: Instant::now().checked_sub(elapsed),
+            last_human_ms: (saved.last_human_ms > 0).then_some(saved.last_human_ms),
             held: saved.held,
             held_human: saved.held_human,
             draft: saved.draft,
@@ -96,6 +100,12 @@ impl Gate {
             draft_ended: saved.draft_ended,
             ..Self::default()
         }
+    }
+
+    /// When a person last typed into this terminal, ms since the epoch; None
+    /// if none since the core started it or adopted it with a saved gate.
+    pub(crate) fn human_last_typed_ms(&self) -> Option<u64> {
+        self.last_human_ms
     }
 
     /// Submitting input also waits for the draft, bounded since the last human key.
@@ -304,6 +314,7 @@ impl Gate {
     pub(crate) fn viewer_from(&mut self, bytes: &[u8], human: bool, viewer: Option<(&Arc<Conn>, u32)>) -> Vec<u8> {
         if human {
             self.last_human = Some(Instant::now());
+            self.last_human_ms = Some(crate::runtime::now_ms());
             self.track(bytes, viewer);
         }
         if self.busy {

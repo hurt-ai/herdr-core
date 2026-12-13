@@ -172,3 +172,63 @@ fn a_viewer_that_shows_no_images_delays_replies_only_briefly() {
     wait_until_for("DA1 without an answer", Duration::from_secs(2), || input(&log).contains(DA1));
     assert!(!input(&log).contains(";OK"), "{:?}", input(&log));
 }
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+#[test]
+fn terminal_get_reports_when_a_person_last_typed() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", "printf ready; sleep 30"]);
+    // Nobody has typed into it yet.
+    assert!(get(&s, &t)["last_human_ms"].is_null(), "a terminal without typing reports null: {}", get(&s, &t));
+    let mut viewer = Viewer::attach(&s, &t, 80, 24, json!({}));
+    viewer.shows("ready");
+    let before = epoch_ms();
+    viewer.typed(b"x");
+    wait_until("the record reports the typing", || {
+        let ms = get(&s, &t)["last_human_ms"].as_u64();
+        ms.is_some_and(|ms| ms >= before && ms <= epoch_ms())
+    });
+}
+
+#[test]
+fn agent_input_and_program_replies_do_not_move_the_human_time() {
+    let mut s = Session::new();
+    s.env.push(("HC_QUIET_MS".into(), "0".into()));
+    // The test's own typing leaves a draft; without the draft wait a send goes
+    // in at once instead of holding for its timeout.
+    s.env.push(("HC_DRAFT_MS".into(), "0".into()));
+    let t = run(&s, &["sh", "-c", "printf ready; sleep 30"]);
+    let mut viewer = Viewer::attach(&s, &t, 80, 24, json!({}));
+    viewer.shows("ready");
+    viewer.typed(b"x");
+    wait_until("the human time exists", || get(&s, &t)["last_human_ms"].as_u64().is_some());
+    let first = get(&s, &t)["last_human_ms"].as_u64().unwrap();
+    // An agent's send goes into the program; it is not a person typing.
+    let out = s.hc(&["send", &t, "hello from an agent"]);
+    let record = get(&s, &t);
+    assert!(out.status.success(), "hc send failed: {} record: {}", String::from_utf8_lossy(&out.stderr), record);
+    // A reply the program would send comes back tagged AUTOMATIC_INPUT.
+    viewer.conn.send(viewer.channel, wire::AUTOMATIC_INPUT, b"\x1b]7501;idle\x1b\\");
+    viewer.drain(Duration::from_millis(300));
+    assert_eq!(get(&s, &t)["last_human_ms"].as_u64(), Some(first), "non-human input moved the human time");
+}
+
+#[test]
+fn the_human_time_survives_a_core_restart() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", "printf ready; sleep 30"]);
+    let mut viewer = Viewer::attach(&s, &t, 80, 24, json!({}));
+    viewer.shows("ready");
+    viewer.typed(b"x");
+    wait_until("the human time exists", || get(&s, &t)["last_human_ms"].as_u64().is_some());
+    let first = get(&s, &t)["last_human_ms"].as_u64().unwrap();
+    drop(viewer);
+    // A planned restart hands the terminal over with its gate saved exactly.
+    s.json(&["server", "restart"]);
+    wait_until("the restarted core reports the typing", || {
+        get(&s, &t)["last_human_ms"].as_u64().is_some_and(|ms| ms >= first)
+    });
+}
