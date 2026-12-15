@@ -373,7 +373,7 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
     let id = resolve(core, &p.terminal)?;
     {
         let mut st = core.lock();
-        let t = st.reg.terminals.get_mut(&id).expect("resolved");
+        let t = st.reg.get_mut(id)?;
         if !t.is_live() {
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
@@ -448,7 +448,7 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
     }
     let result = {
         let st = core.lock();
-        let t = st.reg.terminals.get(&id).expect("resolved");
+        let t = st.reg.get(id)?;
         let lines = if t.is_live() { p.lines } else { p.lines.min(FINISHED_LINES) };
         let rows = t.rows as usize;
         let exact = t.screen == "exact";

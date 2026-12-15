@@ -522,6 +522,18 @@ fn gone(id: u32) -> RpcError {
     RpcError::new("not_found", format!("{} was removed", address(id)), "see `hc ls --all`")
 }
 
+impl Registry {
+    /// A resolved id looked up under the handler's own lock: a parallel rm that took the
+    /// terminal away in between answers not_found instead of panicking the request task.
+    pub fn get(&self, id: u32) -> Result<&Terminal, RpcError> {
+        self.terminals.get(&id).ok_or_else(|| gone(id))
+    }
+
+    pub fn get_mut(&mut self, id: u32) -> Result<&mut Terminal, RpcError> {
+        self.terminals.get_mut(&id).ok_or_else(|| gone(id))
+    }
+}
+
 fn check_label_key(key: &str) -> Result<(), RpcError> {
     if key.is_empty() || key.contains('=') {
         return Err(RpcError::invalid_params(format!("bad label key {key:?}")));
@@ -621,6 +633,17 @@ mod tests {
         let old = r.expired(RETAIN_MS + 100);
         assert_eq!(old.len(), 100);
         assert!(!old.contains(&live));
+    }
+
+    #[test]
+    fn a_resolved_lookup_on_a_gone_terminal_answers_not_found() {
+        let mut r = Registry::default();
+        let id = r.create(new(None), 0).unwrap();
+        r.finish(id, Some(0), None, "exited", 0);
+        // What a parallel terminal.rm leaves behind between resolve and the second lock.
+        r.terminals.remove(&id);
+        assert_eq!(r.get(id).unwrap_err().kind, "not_found");
+        assert_eq!(r.get_mut(id).unwrap_err().kind, "not_found");
     }
 
     #[test]
