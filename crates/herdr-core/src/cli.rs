@@ -849,10 +849,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine rename", "machine.rename"),
     ("machine rm", "machine.rm"),
 ];
-/// Methods without a command: handshake, opaque document storage, and the
-/// pieces of a put between cores.
+/// Methods without a command: handshake, conditional label writes, opaque
+/// document storage, and the pieces of a put between cores.
 pub const API_ONLY: &[&str] = &[
     "hello",
+    "terminal.label_if",
     "doc.get",
     "doc.set",
     "terminal.put_begin",
