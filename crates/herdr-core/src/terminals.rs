@@ -377,7 +377,7 @@ impl Registry {
         for key in changes.keys() {
             check_label_key(key)?;
         }
-        let t = self.terminals.get_mut(&id).expect("resolved id");
+        let t = self.terminals.get_mut(&id).ok_or_else(|| gone(id))?;
         for (k, v) in changes {
             if v.is_empty() {
                 t.labels.remove(k);
@@ -402,7 +402,7 @@ impl Registry {
         if !expected.keys().eq(changes.keys()) {
             return Err(RpcError::invalid_params("expected must name exactly the labels being written"));
         }
-        let t = self.terminals.get(&id).expect("resolved id");
+        let t = self.terminals.get(&id).ok_or_else(|| gone(id))?;
         for (k, want) in expected {
             let now = t.labels.get(k);
             let ok = match want {
@@ -517,6 +517,11 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// A terminal removed between resolve and the write answers not_found, like any other miss.
+fn gone(id: u32) -> RpcError {
+    RpcError::new("not_found", format!("{} was removed", address(id)), "see `hc ls --all`")
+}
+
 fn check_label_key(key: &str) -> Result<(), RpcError> {
     if key.is_empty() || key.contains('=') {
         return Err(RpcError::invalid_params(format!("bad label key {key:?}")));
@@ -616,5 +621,18 @@ mod tests {
         let old = r.expired(RETAIN_MS + 100);
         assert_eq!(old.len(), 100);
         assert!(!old.contains(&live));
+    }
+
+    #[test]
+    fn a_label_write_on_a_gone_terminal_answers_not_found() {
+        let mut r = Registry::default();
+        let id = r.create(new(None), 0).unwrap();
+        r.finish(id, Some(0), None, "exited", 0);
+        // What a parallel terminal.rm leaves behind between resolve and the write.
+        r.terminals.remove(&id);
+        let changes = BTreeMap::from([("herdr.seen".to_string(), "8".to_string())]);
+        let expected = BTreeMap::from([("herdr.seen".to_string(), Some("6".to_string()))]);
+        assert_eq!(r.label(id, &changes).unwrap_err().kind, "not_found");
+        assert_eq!(r.label_if(id, &changes, &expected).unwrap_err().kind, "not_found");
     }
 }
