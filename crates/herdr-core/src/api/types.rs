@@ -376,6 +376,18 @@ pub struct LabelParams {
     pub labels: Vec<Label>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub struct LabelIfParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    /// Labels to set, key=value; `key=` removes one. Every written key must be named in `expected`.
+    #[serde(with = "label_map")]
+    #[schemars(with = "BTreeMap<String, String>")]
+    pub labels: Vec<Label>,
+    /// What each written label is believed to hold now; `null` means the label is absent.
+    pub expected: BTreeMap<String, Option<String>>,
+}
+
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct KeepParams {
     /// The terminal: `t7`, a name, or `machine/t7`.

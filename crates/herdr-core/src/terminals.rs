@@ -388,6 +388,39 @@ impl Registry {
         Ok(())
     }
 
+    /// Applies `changes` only while every written key still holds its expected
+    /// value (`None`: the key is absent); a mismatch writes nothing.
+    pub fn label_if(
+        &mut self,
+        id: u32,
+        changes: &BTreeMap<String, String>,
+        expected: &BTreeMap<String, Option<String>>,
+    ) -> Result<(), RpcError> {
+        for key in changes.keys() {
+            check_label_key(key)?;
+        }
+        if !expected.keys().eq(changes.keys()) {
+            return Err(RpcError::invalid_params("expected must name exactly the labels being written"));
+        }
+        let t = self.terminals.get(&id).expect("resolved id");
+        for (k, want) in expected {
+            let now = t.labels.get(k);
+            let ok = match want {
+                Some(w) => now.is_some_and(|v| v == w),
+                None => now.is_none(),
+            };
+            if !ok {
+                let shown = |v: Option<&String>| v.map_or_else(|| "absent".to_string(), |s| format!("{s:?}"));
+                return Err(RpcError::new(
+                    "conflict",
+                    format!("label {k:?} is {}, not {}", shown(now), shown(want.as_ref())),
+                    "terminal.get shows the label as it is now; write again against it",
+                ));
+            }
+        }
+        self.label(id, changes)
+    }
+
     /// Finished terminals past retention, for the caller to remove.
     /// Kept a day after its live parent has seen the result (no live parent:
     /// a day after it finished); kept while a live parent hasn't seen it.

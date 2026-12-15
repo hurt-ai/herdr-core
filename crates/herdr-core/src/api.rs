@@ -102,6 +102,9 @@ methods! { Ctx<'_>;
     "terminal.label" => terminal_label, LabelParams => Public,
         "Set or remove labels (free-form `key=value`, never interpreted).",
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable"];
+    "terminal.label_if" => terminal_label_if, LabelIfParams => Public,
+        "Set labels only while each one still holds its expected value (`null`: the label is absent); a mismatch writes nothing and answers `conflict` naming the current value.",
+        errors ["not_found", "machine_unknown", "invalid_params", "unavailable", "conflict"];
     "terminal.read" => terminal_read, ReadParams => ReadResult,
         "The screen plus `lines` of history as text, live or finished.",
         errors ["not_found", "machine_unknown"];
@@ -394,6 +397,21 @@ async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcErro
         let mut st = core.lock();
         let was = st.reg.terminals.get(&id).cloned();
         st.reg.label(id, &labels(&p.labels))?;
+        core.save(&st);
+        let labels = serde_json::to_value(&st.reg.terminals[&id].labels).unwrap_or_default();
+        core.emit_from(&mut st, "labels", id, json!({"labels": labels}), was.as_ref());
+    }
+    let result = record(core, id).map(Public);
+    core.flush_saved().await?;
+    result
+}
+
+async fn terminal_label_if(core: Ctx<'_>, p: LabelIfParams) -> Result<Public, RpcError> {
+    let id = resolve(core, &p.terminal)?;
+    {
+        let mut st = core.lock();
+        let was = st.reg.terminals.get(&id).cloned();
+        st.reg.label_if(id, &labels(&p.labels), &p.expected)?;
         core.save(&st);
         let labels = serde_json::to_value(&st.reg.terminals[&id].labels).unwrap_or_default();
         core.emit_from(&mut st, "labels", id, json!({"labels": labels}), was.as_ref());

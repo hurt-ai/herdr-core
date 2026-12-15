@@ -836,6 +836,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.kill",
     "terminal.rm",
     "terminal.label",
+    "terminal.label_if",
     "terminal.keep",
     "terminal.read",
     "terminal.send",

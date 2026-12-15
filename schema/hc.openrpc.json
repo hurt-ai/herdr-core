@@ -2622,6 +2622,92 @@
       }
     },
     {
+      "description": "Set labels only while each one still holds its expected value (`null`: the label is absent); a mismatch writes nothing and answers `conflict` naming the current value.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        }
+      ],
+      "name": "terminal.label_if",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "What each written label is believed to hold now; `null` means the label is absent.",
+          "name": "expected",
+          "required": true,
+          "schema": {
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "What each written label is believed to hold now; `null` means the label is absent.",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Labels to set, key=value; `key=` removes one. Every written key must be named in `expected`.",
+          "name": "labels",
+          "required": true,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Labels to set, key=value; `key=` removes one. Every written key must be named in `expected`.",
+            "type": "object"
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
       "description": "The screen plus `lines` of history as text, live or finished.",
       "errors": [
         {
