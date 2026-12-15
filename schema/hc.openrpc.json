@@ -1427,6 +1427,9 @@
             "minimum": 0,
             "type": "integer"
           },
+          "start": {
+            "description": "The newest recorded start: who raised this core, from which session and when.\nNull when no start was recorded yet."
+          },
           "uptime_ms": {
             "format": "uint64",
             "minimum": 0,

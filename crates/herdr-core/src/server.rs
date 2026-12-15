@@ -61,6 +61,10 @@ pub fn serve() -> io::Result<()> {
     io::Write::write_all(&mut lock, paths.socket.as_os_str().as_encoded_bytes())?;
     // The winning serve is still single-threaded, including when launched by an old holder.
     let _ = platform::login_session();
+    // Every start says who raised it, from which session and when.
+    if let Err(error) = crate::start_journal::record(&paths) {
+        eprintln!("hc: cannot record the core start: {error}");
+    }
     unsafe { crate::restart::restore(&paths) };
     let info = load_identity(&paths.state, platform::machine_id())?;
     let socket = paths.socket.clone();

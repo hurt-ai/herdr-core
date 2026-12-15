@@ -16,7 +16,11 @@ struct Run {
 impl Run {
     fn new(code: i32) -> Run {
         static N: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!("hc-restart-script-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let root = std::env::temp_dir().join(format!(
+            "hc-restart-script-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("config/herdr-core")).unwrap();
         let exe = root.join("core");

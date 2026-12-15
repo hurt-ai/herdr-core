@@ -28,6 +28,7 @@ mod resume;
 pub mod rpc;
 pub mod runtime;
 pub mod server;
+mod start_journal;
 pub mod status;
 pub mod stitch;
 pub mod sweep;
