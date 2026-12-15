@@ -163,6 +163,9 @@ pub struct StatusResult {
     pub logout_linger_user: Option<String>,
     /// The cores that dialed in, as this core remembers them (kept across restarts).
     pub peers: Vec<PeerInfo>,
+    /// The newest recorded start: who raised this core, from which session and when.
+    /// Null when no start was recorded yet.
+    pub start: Option<serde_json::Value>,
 }
 
 /// A core that dialed in to this one.

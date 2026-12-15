@@ -100,6 +100,14 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
 
 /// Serialize client and holder starts so login hooks run once per core.
 pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
+    #[cfg(target_os = "macos")]
+    if !explicit {
+        // The holder supervises this path without may_autostart: an implicit ssh start with
+        // no GUI route to it must be refused here too, not launched in the ssh session.
+        if let Some(refusal) = platform::macos_launchd::implicit_ssh_refusal() {
+            return Err(unavailable(refusal));
+        }
+    }
     paths.create_dirs().map_err(|e| unavailable(format!("cannot start core: {e}")))?;
     let start_lock = std::fs::OpenOptions::new()
         .create(true)
@@ -238,7 +246,7 @@ fn spawn_with_environment(paths: &Paths, args: &[&str], log: &str, explicit: boo
     if let Some(started) = platform::systemd::spawn(&cmd, &log, clean) {
         return started;
     }
-    if platform::spawn_core_job(&mut cmd, &log, clean) {
+    if platform::spawn_core_job(&mut cmd, &log, clean, explicit)? {
         return Ok(());
     }
     let log = std::fs::OpenOptions::new().create(true).append(true).open(log)?;

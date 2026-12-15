@@ -11,10 +11,16 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DETACH: &str = "HC_LAUNCHD_DETACH";
-const SENTINEL: &str = "--hc-launchd";
+pub(crate) const SENTINEL: &str = "--hc-launchd";
 const DIRECT: &str = "HC_LAUNCHD_DIRECT";
+const AGENT: &str = "SSH_AUTH_SOCK";
+/// Set by a launcher that raised the core from an ssh login: the job's own env drops the
+/// ssh markers, so the start journal reads this instead.
+const MARK_SSH: &str = "HC_STARTED_SSH";
 const LAUNCHCTL: &str = "/bin/launchctl";
 const PREFIX: &str = "dev.herdr.core.";
+/// The refusal an implicit ssh start gets when no GUI session can take it.
+pub(crate) const LOGIN_REFUSAL: &str = "the core is not running — log in on this machine";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -43,6 +49,16 @@ impl Inherited {
             }
         }
         for key in [DETACH, DIRECT, "XPC_FLAGS", "_HC_RESPONSIBLE_PID"] {
+            env.remove(OsStr::new(key));
+            unset.push(key.as_bytes().to_vec());
+        }
+        // An ssh login's markers and agent die with its connection; the job outlives it.
+        // A desktop start keeps its own agent.
+        let mut strip: Vec<&str> = super::SSH_LOGIN.to_vec();
+        if super::SSH_LOGIN.iter().any(|key| env.contains_key(OsStr::new(key))) {
+            strip.push(AGENT);
+        }
+        for key in strip {
             env.remove(OsStr::new(key));
             unset.push(key.as_bytes().to_vec());
         }
@@ -117,7 +133,15 @@ impl Inherited {
                 return Err(io::Error::other(format!("resource limit {resource} was clamped instead of inherited")));
             }
         }
-        for (key, value) in self.environment_changes(std::env::vars_os().map(|(key, _)| key)) {
+        // The job's own agent (the GUI session's) stands in when the launcher sent none.
+        let own = std::env::var_os(AGENT).map(OsStringExt::into_vec);
+        let inherited = Inherited {
+            env: with_job_agent(self.env, own),
+            overlay: self.overlay,
+            unset: self.unset,
+            limits: self.limits,
+        };
+        for (key, value) in inherited.environment_changes(std::env::vars_os().map(|(key, _)| key)) {
             unsafe {
                 if let Some(value) = value {
                     std::env::set_var(key, value);
@@ -128,6 +152,14 @@ impl Inherited {
         }
         Ok(())
     }
+}
+
+/// The job's own agent is the GUI session's, like the Linux service using the user manager's.
+fn with_job_agent(mut env: Vec<(Vec<u8>, Vec<u8>)>, own: Option<Vec<u8>>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    if let Some(own) = own.filter(|_| !env.iter().any(|(key, _)| key == AGENT.as_bytes())) {
+        env.push((AGENT.as_bytes().to_vec(), own));
+    }
+    env
 }
 
 /// Detach only the internal launchd sentinel before any CLI/runtime setup.
@@ -158,7 +190,10 @@ pub fn prepare_core() {
     unsafe {
         std::env::remove_var(DIRECT);
     }
-    if direct || std::env::args_os().nth(1).as_deref() == Some(OsStr::new(SENTINEL)) || ssh() {
+    if direct
+        || std::env::args_os().nth(1).as_deref() == Some(OsStr::new(SENTINEL))
+        || !through_launchd(ssh(), gui_domain)
+    {
         return;
     }
     let result = (|| {
@@ -166,11 +201,20 @@ pub fn prepare_core() {
         paths.create_dirs()?;
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.arg("serve");
+        if ssh() {
+            cmd.env(MARK_SSH, "1");
+        }
         launch(&cmd, &paths.state.join("core.log"), false)
     })();
     match result {
         Ok(()) => std::process::exit(0),
         Err(error) => {
+            if ssh() {
+                // An ssh start that could not take the GUI route must not fall back to a
+                // direct core in the ssh session: its terminals would lose the keychain.
+                eprintln!("hc: {LOGIN_REFUSAL} (the GUI route failed: {error})");
+                std::process::exit(1);
+            }
             if let Ok(paths) = crate::paths::Paths::from_env() {
                 fallback(&paths.state.join("core.log"), &error);
             } else {
@@ -180,23 +224,71 @@ pub fn prepare_core() {
     }
 }
 
-fn ssh() -> bool {
+pub(crate) fn ssh() -> bool {
     std::env::var_os("SSH_CONNECTION").is_some()
 }
 
+/// SSH starts use the launchd job too when the user has a GUI session, else they start directly.
+fn through_launchd(ssh: bool, gui_domain: impl FnOnce() -> bool) -> bool {
+    !ssh || gui_domain()
+}
+
+/// An SSH login can still start jobs in the user's GUI session when one exists.
+pub(crate) fn gui_domain() -> bool {
+    Command::new(launchctl_bin())
+        .args(["print", &format!("gui/{}", unsafe { libc::getuid() })])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Whether an autostart attempt may raise the core: an ssh start routes to the GUI
+/// session when one exists (upstream PR #185), and a person's own explicit start
+/// always goes. Without a GUI session an implicit ssh autostart is refused.
+pub(crate) fn ssh_autostart_verdict(ssh: bool, gui: bool, explicit: bool) -> bool {
+    !ssh || gui || explicit
+}
+
+/// Probes point this at a stand-in binary; production always uses /bin/launchctl.
+fn launchctl_bin() -> PathBuf {
+    std::env::var_os("HC_LAUNCHCTL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(LAUNCHCTL))
+}
+
+/// A failed GUI route falls back to a direct start only for a person's own explicit act
+/// or on a desktop login; an implicit ssh start is refused instead.
+fn route_failure_falls_back(ssh: bool, explicit: bool) -> bool {
+    !ssh || explicit
+}
+
+/// Why an implicit autostart from this context may not raise the core at all.
+pub(crate) fn implicit_ssh_refusal() -> Option<String> {
+    (!ssh_autostart_verdict(ssh(), gui_domain(), false)).then(|| LOGIN_REFUSAL.to_string())
+}
+
 /// Only `serve` uses this path. Holders and programs inherit its coalition.
-/// SSH is already outside the app, and must retain its existing lifetime.
-pub fn spawn(cmd: &mut Command, log: &Path, clean: bool) -> bool {
+/// SSH starts use the GUI session's launchd job when one exists, otherwise they start directly.
+/// `Ok(false)`: start directly. `Err`: the refused start — an implicit ssh start whose GUI
+/// route failed never falls back to a direct core in the ssh session.
+pub fn spawn(cmd: &mut Command, log: &Path, clean: bool, explicit: bool) -> io::Result<bool> {
+    if !through_launchd(ssh(), gui_domain) {
+        return Ok(false);
+    }
     if ssh() {
-        return false;
+        // The job's env drops the ssh markers; the start journal still learns the start came from ssh.
+        cmd.env(MARK_SSH, "1");
     }
     match launch(cmd, log, clean) {
-        Ok(()) => true,
+        Ok(()) => Ok(true),
+        Err(error) if !route_failure_falls_back(ssh(), explicit) => {
+            Err(io::Error::other(format!("{LOGIN_REFUSAL} — the GUI session could not take the start: {error}")))
+        }
         Err(error) => {
             fallback(log, &error);
             // Do not retry in a directly spawned fixed binary after a failure.
             cmd.env(DIRECT, std::process::id().to_string());
-            false
+            Ok(false)
         }
     }
 }
@@ -330,7 +422,7 @@ impl Job {
         // A private file avoids pipe backpressure while the bounded wait runs.
         let path = self.dir.join("launchctl.out");
         let output = std::fs::File::create(&path)?;
-        let mut child = Command::new(LAUNCHCTL)
+        let mut child = Command::new(launchctl_bin())
             .args([action, &self.target])
             .stdin(Stdio::null())
             .stderr(output.try_clone()?)
@@ -402,7 +494,7 @@ impl Drop for Job {
 }
 
 fn launchctl(args: &[&OsStr]) -> io::Result<String> {
-    let out = Command::new(LAUNCHCTL).args(args).stdin(Stdio::null()).output()?;
+    let out = Command::new(launchctl_bin()).args(args).stdin(Stdio::null()).output()?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -611,17 +703,67 @@ mod tests {
             .env_remove("HOME")
             .env(DETACH, "old")
             .env(DIRECT, "1")
-            .env("XPC_FLAGS", "0x2");
+            .env("XPC_FLAGS", "0x2")
+            .env("SSH_CONNECTION", "1 2 3 4")
+            .env("SSH_CLIENT", "1 2 3")
+            .env("SSH_TTY", "/dev/ttys9")
+            .env(AGENT, "/forwarded-agent");
         let captured = Inherited::capture(&cmd, false).unwrap();
         let received: Inherited = serde_json::from_slice(&serde_json::to_vec(&captured).unwrap()).unwrap();
         assert_eq!(received.limits, captured.limits);
         assert!(received.limits.len() > libc::RLIMIT_NOFILE as usize);
         let env: BTreeMap<_, _> = received.env.into_iter().collect();
         assert_eq!(env.get(b"LESS_TERMCAP_md".as_slice()), Some(&b"\x1b[1m\r\xff".to_vec()));
-        for name in [b"HOME".as_slice(), DETACH.as_bytes(), DIRECT.as_bytes(), b"XPC_FLAGS".as_slice()] {
+        let ssh = super::super::SSH_LOGIN.iter().map(|key| key.as_bytes());
+        let removed = [b"HOME".as_slice(), DETACH.as_bytes(), DIRECT.as_bytes(), b"XPC_FLAGS".as_slice()];
+        for name in removed.into_iter().chain(ssh).chain([AGENT.as_bytes()]) {
             assert!(!env.contains_key(name));
         }
         assert_eq!(env.get(b"XPC_SERVICE_NAME".as_slice()), Some(&b"0".to_vec()));
+
+        let mut desktop = Command::new("hc");
+        desktop.env(AGENT, "/gui-agent");
+        for key in super::super::SSH_LOGIN {
+            desktop.env_remove(key);
+        }
+        let env: BTreeMap<_, _> = Inherited::capture(&desktop, false).unwrap().env.into_iter().collect();
+        assert_eq!(env.get(AGENT.as_bytes()), Some(&b"/gui-agent".to_vec()));
+    }
+
+    #[test]
+    fn ssh_starts_use_the_gui_session_only_when_it_exists() {
+        assert!(through_launchd(false, || panic!("desktop starts never probe")));
+        assert!(through_launchd(true, || true));
+        assert!(!through_launchd(true, || false));
+    }
+
+    #[test]
+    fn the_job_keeps_its_own_agent_only_when_the_launcher_sent_none() {
+        let agent =
+            |env: &[(Vec<u8>, Vec<u8>)]| env.iter().find(|(k, _)| k == AGENT.as_bytes()).map(|(_, v)| v.clone());
+        let home = vec![(b"HOME".to_vec(), b"/h".to_vec())];
+        let sent = vec![(AGENT.as_bytes().to_vec(), b"/sent".to_vec())];
+        assert_eq!(agent(&with_job_agent(home.clone(), Some(b"/own".to_vec()))), Some(b"/own".to_vec()));
+        assert_eq!(agent(&with_job_agent(sent, Some(b"/own".to_vec()))), Some(b"/sent".to_vec()));
+        assert_eq!(agent(&with_job_agent(home, None)), None);
+    }
+
+    #[test]
+    fn implicit_ssh_autostart_is_refused_only_without_a_gui_session() {
+        // (ssh, GUI session, explicit) — whether an implicit autostart from ssh may go.
+        assert!(ssh_autostart_verdict(false, false, false));
+        assert!(ssh_autostart_verdict(false, true, false));
+        assert!(ssh_autostart_verdict(true, true, false), "a GUI session routes the start (#185)");
+        assert!(ssh_autostart_verdict(true, false, true), "an explicit start is the person's own act");
+        assert!(!ssh_autostart_verdict(true, false, false));
+    }
+
+    #[test]
+    fn a_failed_gui_route_falls_back_only_for_an_explicit_or_desktop_start() {
+        assert!(route_failure_falls_back(false, false), "a desktop start keeps its old fallback");
+        assert!(route_failure_falls_back(false, true));
+        assert!(route_failure_falls_back(true, true), "a person's own explicit start keeps working");
+        assert!(!route_failure_falls_back(true, false), "an implicit ssh start is refused instead");
     }
 
     #[test]

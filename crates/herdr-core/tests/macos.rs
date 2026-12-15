@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 fn coalition(pid: i64) -> u64 {
@@ -270,13 +271,60 @@ fn serve_help_does_not_start_a_core_and_leading_global_options_still_escape() {
 }
 
 #[test]
-fn ssh_starts_directly_without_an_app_lifetime_warning() {
+fn ssh_starts_use_the_gui_session_job_only_when_there_is_one() {
     let mut s = Session::new();
     s.env.push(("SSH_CONNECTION".into(), "test".into()));
     let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    if gui() {
+        independent(&s, pid);
+        return;
+    }
     assert_eq!(coalition(pid), coalition(std::process::id() as i64));
     let log = std::fs::read_to_string(s.root.join("state/herdr-core/test/core.log")).unwrap();
     assert!(!log.contains("launchd startup failed"), "{log}");
+}
+
+/// A stub launchctl: the GUI domain appears present, every route command fails.
+fn failing_launchctl(s: &Session) -> PathBuf {
+    let dir = s.root.join("bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let stub = dir.join("launchctl-failing");
+    std::fs::write(&stub, "#!/bin/sh\ncase \"$1\" in\n  print) exit 0 ;;\n  *) exit 5 ;;\nesac\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    stub
+}
+
+#[test]
+fn an_implicit_ssh_start_is_refused_when_the_gui_route_fails() {
+    let s = Session::new();
+    let stub = failing_launchctl(&s);
+    let out =
+        s.cmd().env("SSH_CONNECTION", "1 2 3 4").env("HC_LAUNCHCTL", &stub).args(["--json", "ls"]).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success(), "an implicit ssh start must not raise a core: {said}");
+    assert!(said.contains("log in on this machine"), "the refusal names the way out: {said}");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!s.connect_ok(), "no core may come up in the ssh session behind the refusal");
+}
+
+#[test]
+fn an_explicit_ssh_start_still_falls_back_to_a_direct_core() {
+    let s = Session::new();
+    let stub = failing_launchctl(&s);
+    s.cmd()
+        .env("SSH_CONNECTION", "1 2 3 4")
+        .env("HC_LAUNCHCTL", &stub)
+        .args(["server", "start"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !s.connect_ok() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(s.connect_ok(), "a person's own explicit start keeps working when the GUI route fails");
+    s.json(&["server", "stop"]);
 }
 
 #[test]

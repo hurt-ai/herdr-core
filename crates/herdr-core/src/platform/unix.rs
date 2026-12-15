@@ -66,7 +66,25 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
     Stream::connect(path)
 }
 
-pub fn may_autostart(_explicit: bool) -> Result<(), crate::rpc::RpcError> {
+pub fn may_autostart(explicit: bool) -> Result<(), crate::rpc::RpcError> {
+    #[cfg(target_os = "macos")]
+    {
+        // An implicit autostart from an ssh login with no GUI session to route it to would
+        // raise the core in a Background context, and terminals would then fail to read the
+        // login keychain. A person's own explicit start always goes.
+        if !super::macos_launchd::ssh_autostart_verdict(
+            super::macos_launchd::ssh(),
+            super::macos_launchd::gui_domain(),
+            explicit,
+        ) {
+            return Err(crate::rpc::RpcError::new(
+                "unavailable",
+                super::macos_launchd::LOGIN_REFUSAL,
+                "an ssh login does not raise the core: after logging in on the machine, it starts on its own",
+            ));
+        }
+    }
+    let _ = explicit;
     Ok(())
 }
 
