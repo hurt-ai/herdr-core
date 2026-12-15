@@ -319,13 +319,19 @@ pub fn verify_release_bundle(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// macOS cores leave the app's process coalition; holders inherit the core's.
+/// `Ok(false)`: start directly. `Err`: the refused start, in words for the person.
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-pub fn spawn_core_job(cmd: &mut std::process::Command, log: &std::path::Path, clean: bool) -> bool {
+pub fn spawn_core_job(
+    cmd: &mut std::process::Command,
+    log: &std::path::Path,
+    clean: bool,
+    explicit: bool,
+) -> std::io::Result<bool> {
     #[cfg(target_os = "macos")]
     if cmd.get_args().next() == Some(std::ffi::OsStr::new("serve")) {
-        return macos_launchd::spawn(cmd, log, clean);
+        return macos_launchd::spawn(cmd, log, clean, explicit);
     }
-    false
+    Ok(false)
 }
 
 pub fn update_source(path: &std::path::Path) -> std::path::PathBuf {

@@ -338,9 +338,10 @@ paths start at your current folder. Prefer explicit paths for remote work.
   falls back to a direct child and logs the reason in `core.log`; that core may
   end with its launching app. A start timeout records the job label, failed phase
   and available spawn state before cleanup.
-- Fork rule: an implicit autostart from an ssh login is refused while no GUI session
-  exists to route it to — the core says "the core is not running — log in on this
-  machine"; an explicit `hc server start` still goes. Every start appends one line to
+- Fork rule: an implicit autostart from an ssh login is refused when no GUI session can
+  take it — the GUI domain is absent, or the launchd route fails — and the core says
+  "the core is not running — log in on this machine" with the route's reason; an
+  explicit `hc server start` still goes. Every start appends one bounded line to
   `core-starts.jsonl` in the state directory (who raised it, from which session, when,
   over ssh or not) and `server.status` reports the newest one as `start`.
 - On macOS, reopening Herdr after logout/login refreshes an older GUI core's

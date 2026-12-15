@@ -19,6 +19,8 @@ const AGENT: &str = "SSH_AUTH_SOCK";
 const MARK_SSH: &str = "HC_STARTED_SSH";
 const LAUNCHCTL: &str = "/bin/launchctl";
 const PREFIX: &str = "dev.herdr.core.";
+/// The refusal an implicit ssh start gets when no GUI session can take it.
+pub(crate) const LOGIN_REFUSAL: &str = "the core is not running — log in on this machine";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -207,6 +209,12 @@ pub fn prepare_core() {
     match result {
         Ok(()) => std::process::exit(0),
         Err(error) => {
+            if ssh() {
+                // An ssh start that could not take the GUI route must not fall back to a
+                // direct core in the ssh session: its terminals would lose the keychain.
+                eprintln!("hc: {LOGIN_REFUSAL} (the GUI route failed: {error})");
+                std::process::exit(1);
+            }
             if let Ok(paths) = crate::paths::Paths::from_env() {
                 fallback(&paths.state.join("core.log"), &error);
             } else {
@@ -227,7 +235,7 @@ fn through_launchd(ssh: bool, gui_domain: impl FnOnce() -> bool) -> bool {
 
 /// An SSH login can still start jobs in the user's GUI session when one exists.
 pub(crate) fn gui_domain() -> bool {
-    Command::new(LAUNCHCTL)
+    Command::new(launchctl_bin())
         .args(["print", &format!("gui/{}", unsafe { libc::getuid() })])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -243,23 +251,44 @@ pub(crate) fn ssh_autostart_verdict(ssh: bool, gui: bool, explicit: bool) -> boo
     !ssh || gui || explicit
 }
 
+/// Probes point this at a stand-in binary; production always uses /bin/launchctl.
+fn launchctl_bin() -> PathBuf {
+    std::env::var_os("HC_LAUNCHCTL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(LAUNCHCTL))
+}
+
+/// A failed GUI route falls back to a direct start only for a person's own explicit act
+/// or on a desktop login; an implicit ssh start is refused instead.
+fn route_failure_falls_back(ssh: bool, explicit: bool) -> bool {
+    !ssh || explicit
+}
+
+/// Why an implicit autostart from this context may not raise the core at all.
+pub(crate) fn implicit_ssh_refusal() -> Option<String> {
+    (!ssh_autostart_verdict(ssh(), gui_domain(), false)).then(|| LOGIN_REFUSAL.to_string())
+}
+
 /// Only `serve` uses this path. Holders and programs inherit its coalition.
 /// SSH starts use the GUI session's launchd job when one exists, otherwise they start directly.
-pub fn spawn(cmd: &mut Command, log: &Path, clean: bool) -> bool {
+/// `Ok(false)`: start directly. `Err`: the refused start — an implicit ssh start whose GUI
+/// route failed never falls back to a direct core in the ssh session.
+pub fn spawn(cmd: &mut Command, log: &Path, clean: bool, explicit: bool) -> io::Result<bool> {
     if !through_launchd(ssh(), gui_domain) {
-        return false;
+        return Ok(false);
     }
     if ssh() {
         // The job's env drops the ssh markers; the start journal still learns the start came from ssh.
         cmd.env(MARK_SSH, "1");
     }
     match launch(cmd, log, clean) {
-        Ok(()) => true,
+        Ok(()) => Ok(true),
+        Err(error) if !route_failure_falls_back(ssh(), explicit) => {
+            Err(io::Error::other(format!("{LOGIN_REFUSAL} — the GUI session could not take the start: {error}")))
+        }
         Err(error) => {
             fallback(log, &error);
             // Do not retry in a directly spawned fixed binary after a failure.
             cmd.env(DIRECT, std::process::id().to_string());
-            false
+            Ok(false)
         }
     }
 }
@@ -393,7 +422,7 @@ impl Job {
         // A private file avoids pipe backpressure while the bounded wait runs.
         let path = self.dir.join("launchctl.out");
         let output = std::fs::File::create(&path)?;
-        let mut child = Command::new(LAUNCHCTL)
+        let mut child = Command::new(launchctl_bin())
             .args([action, &self.target])
             .stdin(Stdio::null())
             .stderr(output.try_clone()?)
@@ -465,7 +494,7 @@ impl Drop for Job {
 }
 
 fn launchctl(args: &[&OsStr]) -> io::Result<String> {
-    let out = Command::new(LAUNCHCTL).args(args).stdin(Stdio::null()).output()?;
+    let out = Command::new(launchctl_bin()).args(args).stdin(Stdio::null()).output()?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -727,6 +756,14 @@ mod tests {
         assert!(ssh_autostart_verdict(true, true, false), "a GUI session routes the start (#185)");
         assert!(ssh_autostart_verdict(true, false, true), "an explicit start is the person's own act");
         assert!(!ssh_autostart_verdict(true, false, false));
+    }
+
+    #[test]
+    fn a_failed_gui_route_falls_back_only_for_an_explicit_or_desktop_start() {
+        assert!(route_failure_falls_back(false, false), "a desktop start keeps its old fallback");
+        assert!(route_failure_falls_back(false, true));
+        assert!(route_failure_falls_back(true, true), "a person's own explicit start keeps working");
+        assert!(!route_failure_falls_back(true, false), "an implicit ssh start is refused instead");
     }
 
     #[test]

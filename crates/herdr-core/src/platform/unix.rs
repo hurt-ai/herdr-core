@@ -79,7 +79,7 @@ pub fn may_autostart(explicit: bool) -> Result<(), crate::rpc::RpcError> {
         ) {
             return Err(crate::rpc::RpcError::new(
                 "unavailable",
-                "the core is not running — log in on this machine",
+                super::macos_launchd::LOGIN_REFUSAL,
                 "an ssh login does not raise the core: after logging in on the machine, it starts on its own",
             ));
         }
