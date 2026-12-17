@@ -47,7 +47,7 @@ fn facts() -> Value {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_millis() as u64)
         .unwrap_or_default();
-    let ppid = unsafe { libc::getppid() };
+    let ppid = crate::platform::parent_pid();
     let session = crate::platform::login_session().map(|s| json!({"id": s.id, "user": s.user, "gui": s.gui}));
     #[cfg(target_os = "macos")]
     let via_launchd =
